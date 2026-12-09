@@ -1,2 +1,17 @@
+[project]
+name = "realtime-multilingual-stt"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "websockets",
+    "python-dotenv",
+    "sqlalchemy",
+    "psycopg2-binary",
+    "google-genai",
+    "pydantic",
+]
+
 [tool.vercel]
 entrypoint = "backend.main:app"
