@@ -17,6 +17,9 @@ speech-to-text/
 │   ├── style.css
 │   ├── app.js         # recorder, fallback, dashboard
 │   └── pcm-worklet.js # AudioWorklet: downsample to 16 kHz Int16 PCM
+├── app.py             # Vercel entrypoint (re-exports backend.main:app)
+├── vercel.json
+├── .python-version
 ├── requirements.txt
 ├── .env.example
 ├── Dockerfile
@@ -44,7 +47,18 @@ With no `DATABASE_URL` set, a local `transcriptions.db` SQLite file is used.
 | DELETE | `/api/transcriptions/{id}` | delete |
 | WS | `/ws/transcribe` | stream PCM in, transcript JSON out |
 
-## Deploy (Render / Railway)
+## Deploy to Vercel (HTTP + dashboard) — read the WebSocket note
+1. Push to GitHub, import the repo in Vercel (framework preset: *Other/FastAPI*; no `pyproject.toml` needed).
+2. Environment variables: `DATABASE_URL` (Supabase **Session pooler**, port 5432), `GEMINI_API_KEY`,
+   optional `GEMINI_MODEL`, `WS_PUBLIC_URL`.
+3. Check `https://<app>.vercel.app/api/health?db=1` — it reports missing env vars and DB connectivity as JSON.
+
+**WebSockets:** Vercel serverless functions cannot accept WebSocket connections, so `/ws/transcribe` cannot run there.
+Deploy this same repo (Dockerfile) to Render/Railway/Fly, then set on Vercel
+`WS_PUBLIC_URL=wss://<that-host>/ws/transcribe`, and on that host `WS_ALLOWED_ORIGINS=https://<app>.vercel.app`.
+Without `WS_PUBLIC_URL` the UI automatically falls back to the Browser Web Speech engine.
+
+## Deploy (Render / Railway — full app incl. WebSocket)
 1. Push to GitHub. Create a **PostgreSQL** instance on the platform.
 2. Create a **Web Service** from the repo (Docker is auto-detected; the `Procfile` also works).
 3. Set env vars: `GEMINI_API_KEY`, `DATABASE_URL` (the Postgres connection string), optionally `GEMINI_MODEL`.

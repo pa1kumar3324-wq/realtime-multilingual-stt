@@ -1,0 +1,8 @@
+.env
+.env.*
+*.db
+.venv/
+__pycache__/
+Dockerfile
+Procfile
+README.md

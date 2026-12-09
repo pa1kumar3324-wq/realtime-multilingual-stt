@@ -1,31 +1,72 @@
 import asyncio
+import logging
 import os
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, WebSocket
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from .db import Transcription, get_db, init_db
+from .db import DatabaseConfigError, Transcription, get_db, ping
 from .live import MODEL, build_config, detect_language
 
-load_dotenv()
-FRONTEND = Path(__file__).resolve().parent.parent / "frontend"
+log = logging.getLogger("stt")
+
+ROOT = Path(__file__).resolve().parent.parent
+FRONTEND = ROOT / "frontend"
+IS_VERCEL = bool(os.getenv("VERCEL"))
+
+# .env is optional: it is only a local-development convenience. In production
+# (Vercel) the variables come from the dashboard, so a missing file or a missing
+# python-dotenv must never be fatal.
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(ROOT / ".env", override=False)
+except Exception:  # noqa: BLE001
+    pass
+
+
+def env(name: str, default: str = "") -> str:
+    """Read an env var, trimming whitespace and accidental wrapping quotes."""
+    value = (os.getenv(name) or default).strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value
+
 
 app = FastAPI(title="Real-Time Multilingual Speech-to-Text")
 
 
-@app.on_event("startup")
-def startup() -> None:
-    init_db()
+# ---------- Clean JSON errors (never an HTML/plain-text 500) ----------
+@app.exception_handler(DatabaseConfigError)
+async def _db_config_error(_: Request, exc: DatabaseConfigError):
+    return JSONResponse(status_code=503, content={"error": "database_config", "detail": str(exc)})
+
+
+@app.exception_handler(SQLAlchemyError)
+async def _db_error(_: Request, exc: SQLAlchemyError):
+    log.exception("database error")
+    detail = str(getattr(exc, "orig", exc)).strip().splitlines()[0][:300]
+    return JSONResponse(
+        status_code=503,
+        content={"error": "database_unavailable", "detail": f"Database error: {detail}"},
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled(_: Request, exc: Exception):
+    log.exception("unhandled error")
+    return JSONResponse(
+        status_code=500,
+        content={"error": "internal_error", "detail": f"{type(exc).__name__}: {str(exc)[:300]}"},
+    )
 
 
 # ---------- Schemas ----------
@@ -53,9 +94,59 @@ class TranscriptionOut(BaseModel):
 
 
 # ---------- CRUD ----------
+def _env_report() -> dict:
+    return {
+        "DATABASE_URL": bool(env("DATABASE_URL")),
+        "GEMINI_API_KEY": bool(env("GEMINI_API_KEY")),
+        "WS_PUBLIC_URL": bool(env("WS_PUBLIC_URL")),
+    }
+
+
 @app.get("/api/health")
-def health():
-    return {"status": "ok", "model": MODEL, "gemini_configured": bool(os.getenv("GEMINI_API_KEY"))}
+def health(db: bool = False):
+    """Liveness + configuration report. Add ?db=1 to also test the database."""
+    env_ok = _env_report()
+    body: dict = {
+        "status": "ok",
+        "runtime": "vercel" if IS_VERCEL else "server",
+        "model": MODEL,
+        "gemini_configured": env_ok["GEMINI_API_KEY"],
+        "env": env_ok,
+        "frontend_found": (FRONTEND / "index.html").is_file(),
+    }
+    missing = [k for k in ("DATABASE_URL", "GEMINI_API_KEY") if not env_ok[k] and (k != "DATABASE_URL" or IS_VERCEL)]
+    if missing:
+        body["status"] = "degraded"
+        body["missing_env"] = missing
+    if db:
+        try:
+            ping()
+            body["database"] = "ok"
+        except DatabaseConfigError as exc:
+            body.update(status="degraded", database="misconfigured", database_detail=str(exc))
+        except Exception as exc:  # noqa: BLE001
+            body.update(status="degraded", database="unreachable", database_detail=str(exc).splitlines()[0][:300])
+    return body
+
+
+@app.get("/api/config")
+def client_config():
+    """Tells the frontend where (and whether) the Gemini Live WebSocket is available.
+
+    Vercel serverless functions cannot accept WebSocket upgrades, so on Vercel the
+    socket must live on another host (Render/Railway/Fly, using the Dockerfile) and
+    be advertised through WS_PUBLIC_URL, e.g. wss://my-stt.onrender.com/ws/transcribe
+    """
+    ws_url = env("WS_PUBLIC_URL")
+    supported = bool(ws_url) or not IS_VERCEL
+    return {
+        "websocket_supported": supported,
+        "ws_url": ws_url or None,  # None => same origin: /ws/transcribe
+        "reason": None
+        if supported
+        else "Vercel serverless functions do not support WebSockets. Set WS_PUBLIC_URL to a "
+        "WebSocket-capable host, or use the Browser Web Speech engine.",
+    }
 
 
 @app.get("/api/transcriptions", response_model=list[TranscriptionOut])
@@ -125,15 +216,24 @@ def delete_transcription(item_id: int, db: Session = Depends(get_db)):
 async def ws_transcribe(ws: WebSocket):
     """Browser sends 16 kHz 16-bit mono PCM binary frames; text 'stop' ends the stream.
     Server replies with JSON: ready | transcript(text) | turn_complete | error(message) | done."""
+    allowed = [o.strip().rstrip("/") for o in env("WS_ALLOWED_ORIGINS").split(",") if o.strip()]
+    origin = (ws.headers.get("origin") or "").rstrip("/")
+    if allowed and origin not in allowed:
+        await ws.close(code=1008)  # policy violation: origin not allowed
+        return
+
     await ws.accept()
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = env("GEMINI_API_KEY")
     if not api_key:
         await ws.send_json({"type": "error", "message": "GEMINI_API_KEY is not configured on the server."})
         await ws.close()
         return
 
-    client = genai.Client(api_key=api_key)
     try:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=api_key)
         async with client.aio.live.connect(model=MODEL, config=build_config()) as session:
             await ws.send_json({"type": "ready"})
 
@@ -184,9 +284,20 @@ async def ws_transcribe(ws: WebSocket):
 
 
 # ---------- Frontend ----------
-app.mount("/static", StaticFiles(directory=FRONTEND), name="static")
+# check_dir=False: a missing frontend/ folder must not crash the app at import time.
+app.mount("/static", StaticFiles(directory=FRONTEND, check_dir=False), name="static")
 
 
-@app.get("/")
+@app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(FRONTEND / "index.html")
+    page = FRONTEND / "index.html"
+    if not page.is_file():
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": "frontend_missing",
+                "detail": f"{page.name} was not bundled with the deployment. "
+                'Check that vercel.json has "includeFiles": "frontend/**".',
+            },
+        )
+    return FileResponse(page)

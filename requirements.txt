@@ -1,8 +1,8 @@
-fastapi
-uvicorn[standard]
-websockets
-python-dotenv
-sqlalchemy
-psycopg[binary]
-google-genai
-pydantic
+fastapi>=0.115
+uvicorn[standard]>=0.30
+websockets>=13.0
+python-dotenv>=1.0
+sqlalchemy>=2.0.36
+psycopg[binary]>=3.2
+google-genai>=1.0
+pydantic>=2.7

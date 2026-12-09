@@ -5,6 +5,21 @@ let recording = false;
 let ws = null, audioCtx = null, stream = null, node = null;
 let recognition = null, committed = "";
 let editingId = null, deletingId = null;
+let cfg = { websocket_supported: true, ws_url: null, reason: null };
+
+// Ask the server where (and whether) the Gemini Live WebSocket is reachable.
+// On Vercel it is not (no WebSocket support), so default to the browser engine.
+(async function loadConfig() {
+  try {
+    cfg = await api("/api/config");
+    if (!cfg.websocket_supported) {
+      engineSel.value = "browser";
+      $("langWrap").hidden = false;
+      const opt = engineSel.querySelector('option[value="gemini"]');
+      if (opt) { opt.disabled = true; opt.textContent = "Gemini Live (needs a WebSocket host)"; }
+    }
+  } catch { /* keep defaults */ }
+})();
 
 function toast(msg) {
   const t = $("toast"); t.textContent = msg; t.classList.add("show");
@@ -58,10 +73,11 @@ function appendText(chunk) {
 
 /* --- Gemini Live via WebSocket --- */
 async function startGemini() {
+  if (!cfg.websocket_supported) throw new Error(cfg.reason || "Gemini Live is unavailable on this host.");
   setStatus("Connecting…");
   stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  ws = new WebSocket(`${proto}://${location.host}/ws/transcribe`);
+  ws = new WebSocket(cfg.ws_url || `${proto}://${location.host}/ws/transcribe`);
   ws.binaryType = "arraybuffer";
 
   await new Promise((resolve, reject) => {
