@@ -37,11 +37,12 @@ class Transcription(Base):
     )
 
 
+from sqlalchemy.exc import IntegrityError, ProgrammingError
+
 def init_db():
     try:
         Base.metadata.create_all(bind=engine, checkfirst=True)
-    except Exception as e:
-        # Ignore race conditions when concurrent serverless instances create the table simultaneously
+    except (IntegrityError, ProgrammingError) as e:
         if "already exists" not in str(e):
             raise
 
