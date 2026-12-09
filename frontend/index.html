@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Multilingual Speech-to-Text</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header><h1>🎙️ Multilingual Speech-to-Text</h1><span class="sub">Hindi · English · Hinglish</span></header>
+  <main>
+    <section class="card" id="recorder">
+      <h2>Live recorder</h2>
+      <div class="row">
+        <label>Engine
+          <select id="engine">
+            <option value="gemini">Gemini Live (server)</option>
+            <option value="browser">Browser Web Speech (fallback)</option>
+          </select>
+        </label>
+        <label id="langWrap" hidden>Language
+          <select id="lang">
+            <option value="hi-IN">Hindi / Hinglish</option>
+            <option value="en-IN">English (India)</option>
+            <option value="en-US">English (US)</option>
+          </select>
+        </label>
+        <button id="recBtn" class="primary">Start recording</button>
+        <span id="status" class="status">Idle</span>
+      </div>
+      <textarea id="live" rows="8" placeholder="Your transcript appears here as you speak. You can edit it before saving."></textarea>
+      <div class="row">
+        <input id="saveTitle" type="text" placeholder="Title (optional, auto-generated if empty)" maxlength="200">
+        <button id="saveBtn" class="primary">Save</button>
+        <button id="clearBtn">Clear</button>
+      </div>
+    </section>
+
+    <section class="card" id="dashboard">
+      <h2>Saved transcriptions</h2>
+      <input id="search" type="search" placeholder="Search title or text…">
+      <ul id="list"></ul>
+      <p id="empty" class="muted" hidden>No transcriptions yet.</p>
+    </section>
+  </main>
+
+  <dialog id="modal">
+    <h3>Transcription</h3>
+    <input id="mTitle" type="text" maxlength="200">
+    <p class="muted" id="mMeta"></p>
+    <textarea id="mContent" rows="12"></textarea>
+    <div class="row end">
+      <button id="mCancel">Close</button>
+      <button id="mSave" class="primary">Save changes</button>
+    </div>
+  </dialog>
+
+  <dialog id="confirm">
+    <p>Delete this transcription permanently?</p>
+    <div class="row end">
+      <button id="cNo">Cancel</button>
+      <button id="cYes" class="danger">Delete</button>
+    </div>
+  </dialog>
+
+  <div id="toast"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
