@@ -37,8 +37,13 @@ class Transcription(Base):
     )
 
 
-def init_db() -> None:
-    Base.metadata.create_all(engine)
+def init_db():
+    try:
+        Base.metadata.create_all(bind=engine, checkfirst=True)
+    except Exception as e:
+        # Ignore race conditions when concurrent serverless instances create the table simultaneously
+        if "already exists" not in str(e):
+            raise
 
 
 def get_db():
